@@ -1,3 +1,4 @@
+import { isCloudBootstrapDone } from "@/lib/supabase/bootstrap";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
   fetchRemoteDay,
@@ -16,17 +17,19 @@ export function cloudSyncEnabled(): boolean {
 }
 
 export async function syncProfileToCloud(profile: UserProfile): Promise<void> {
-  if (!cloudSyncEnabled()) return;
+  if (!cloudSyncEnabled() || !isCloudBootstrapDone()) return;
   const userId = await getSessionUserId();
   if (!userId) return;
-  await upsertRemoteProfile(userId, profile);
+  const ok = await upsertRemoteProfile(userId, profile);
+  if (!ok) console.error("[Salud] No se pudo guardar el perfil en la nube.");
 }
 
 export async function syncDayToCloud(state: DailyNutritionState): Promise<void> {
-  if (!cloudSyncEnabled()) return;
+  if (!cloudSyncEnabled() || !isCloudBootstrapDone()) return;
   const userId = await getSessionUserId();
   if (!userId) return;
-  await saveRemoteDay(userId, state);
+  const ok = await saveRemoteDay(userId, state);
+  if (!ok) console.error("[Salud] No se pudo guardar el día en la nube.");
 }
 
 export async function loadDayFromCloud(
@@ -39,15 +42,17 @@ export async function loadDayFromCloud(
 }
 
 export async function syncActivityLogToCloud(log: ActivityLog): Promise<void> {
-  if (!cloudSyncEnabled()) return;
+  if (!cloudSyncEnabled() || !isCloudBootstrapDone()) return;
   const userId = await getSessionUserId();
   if (!userId) return;
-  await saveRemoteActivityLog(userId, log);
+  const ok = await saveRemoteActivityLog(userId, log);
+  if (!ok) console.error("[Salud] No se pudo guardar actividades en la nube.");
 }
 
 export async function syncPresetsToCloud(presets: SavedFoodPreset[]): Promise<void> {
-  if (!cloudSyncEnabled()) return;
+  if (!cloudSyncEnabled() || !isCloudBootstrapDone()) return;
   const userId = await getSessionUserId();
   if (!userId) return;
-  await saveRemotePresets(userId, presets);
+  const ok = await saveRemotePresets(userId, presets);
+  if (!ok) console.error("[Salud] No se pudieron guardar habituales en la nube.");
 }

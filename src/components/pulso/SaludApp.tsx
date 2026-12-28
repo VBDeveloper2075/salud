@@ -12,18 +12,25 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { ActivitiesPanel } from "@/components/pulso/ActivitiesPanel";
 import { NutritionPanel } from "@/components/pulso/NutritionPanel";
 import { DailyVideoPlayer } from "@/components/pulso/DailyVideoPlayer";
-import { getDailyBalance, todayIsoDate } from "@/lib/nutrition/calculations";
+import {
+  getDailyBalance,
+  isoDateFromLocalDate,
+  todayIsoDate,
+} from "@/lib/nutrition/calculations";
 import {
   DAY_KEY_PREFIX,
   PROFILE_KEY,
   ensureSaludStorageMigrated,
 } from "@/lib/salud/storage";
 import {
-  loadDayFromCloud,
-  syncDayToCloud,
-  syncProfileToCloud,
-} from "@/lib/supabase/cloud-sync";
-import { fetchRemoteProfile, getSessionUserId } from "@/lib/supabase/repository";
+  bootstrapCloudForSession,
+  isCloudBootstrapDone,
+  SALUD_CLOUD_SYNC_EVENT,
+  setCloudBootstrapDone,
+} from "@/lib/supabase/bootstrap";
+import { syncDayToCloud } from "@/lib/supabase/cloud-sync";
+import { createClient } from "@/lib/supabase/client";
+import { getSessionUserId } from "@/lib/supabase/repository";
 import type { DailyNutritionState, MealEntry, UserProfile } from "@/types/nutrition";
 import { DEFAULT_PROFILE } from "@/types/nutrition";
 
@@ -96,52 +103,91 @@ function TabButton({
 export function SaludApp() {
   const [tab, setTab] = useState<MainTab>("home");
   const [profile, setProfile] = useState<UserProfile>(() => loadProfile());
-
-  useEffect(() => {
-    const syncProfile = () => setProfile(loadProfile());
-    syncProfile();
-    window.addEventListener("focus", syncProfile);
-    return () => window.removeEventListener("focus", syncProfile);
-  }, []);
-
-  useEffect(() => {
-    const today = todayIsoDate();
-    setLogDate(today);
-    const local = loadDay(today);
-    setDayState(local);
-
-    void (async () => {
-      const userId = await getSessionUserId();
-      if (!userId) return;
-
-      const remoteProfile = await fetchRemoteProfile(userId);
-      if (remoteProfile) {
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(remoteProfile));
-        setProfile(remoteProfile);
-      }
-
-      const remoteDay = await loadDayFromCloud(today);
-      if (remoteDay) {
-        setDayState(remoteDay);
-        saveDay(remoteDay);
-      }
-    })();
-  }, []);
   const [logDate, setLogDate] = useState<string | null>(null);
   const [dayState, setDayState] = useState<DailyNutritionState>({
     logDate: "",
     meals: [],
     exercises: [],
   });
+  const [cloudReady, setCloudReady] = useState(false);
+
+  const refreshFromLocalStorage = useCallback((date: string) => {
+    setProfile(loadProfile());
+    setDayState(loadDay(date));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const date = todayIsoDate();
+    setLogDate(date);
+    refreshFromLocalStorage(date);
+
+    async function syncWithCloud() {
+      const userId = await getSessionUserId();
+      if (cancelled) return;
+
+      if (userId) {
+        await bootstrapCloudForSession(userId);
+        if (!cancelled) refreshFromLocalStorage(date);
+      } else {
+        setCloudBootstrapDone(true);
+      }
+
+      if (!cancelled) {
+        setCloudReady(true);
+      }
+    }
+
+    void syncWithCloud();
+
+    const supabase = createClient();
+    const authSub = supabase?.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
+      if (event === "SIGNED_IN" && session?.user) {
+        void bootstrapCloudForSession(session.user.id).then(() => {
+          if (!cancelled) refreshFromLocalStorage(todayIsoDate());
+        });
+      }
+    });
+
+    const onCloudApplied = () => {
+      if (!cancelled) refreshFromLocalStorage(todayIsoDate());
+    };
+    window.addEventListener(SALUD_CLOUD_SYNC_EVENT, onCloudApplied);
+
+    return () => {
+      cancelled = true;
+      authSub?.data.subscription.unsubscribe();
+      window.removeEventListener(SALUD_CLOUD_SYNC_EVENT, onCloudApplied);
+    };
+  }, [refreshFromLocalStorage]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      void (async () => {
+        const userId = await getSessionUserId();
+        if (!userId) return;
+        await bootstrapCloudForSession(userId);
+        refreshFromLocalStorage(todayIsoDate());
+      })();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshFromLocalStorage]);
 
   useEffect(() => {
     if (!dayState.logDate) return;
     saveDay(dayState);
+  }, [dayState]);
+
+  useEffect(() => {
+    if (!cloudReady || !isCloudBootstrapDone() || !dayState.logDate) return;
     const timer = window.setTimeout(() => {
       void syncDayToCloud(dayState);
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [dayState]);
+  }, [dayState, cloudReady]);
 
   const balance = useMemo(
     () => getDailyBalance(dayState, profile.daily_calorie_goal),
@@ -155,7 +201,7 @@ export function SaludApp() {
     for (let i = 6; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(today.getDate() - i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = isoDateFromLocalDate(d);
       const state = iso === logDate ? dayState : loadDay(iso);
       const b = getDailyBalance(state, profile.daily_calorie_goal);
       points.push({
@@ -180,7 +226,7 @@ export function SaludApp() {
         ? "Registro de comidas y balance"
         : "Calendario de actividades";
 
-  if (!logDate) {
+  if (!logDate || !cloudReady) {
     return (
       <div className="flex min-h-full items-center justify-center bg-zinc-50 text-sm text-zinc-500">
         Cargando Salud…
@@ -277,7 +323,7 @@ export function SaludApp() {
         >
           {tab === "home" && (
             <div className="flex min-h-[calc(100dvh-11rem)] flex-col items-center justify-center py-4 sm:min-h-[calc(100dvh-10rem)] sm:py-8">
-              <DailyVideoPlayer variant="hero" />
+              <DailyVideoPlayer />
             </div>
           )}
 
@@ -296,7 +342,7 @@ export function SaludApp() {
             />
           )}
 
-          {tab === "activities" && <ActivitiesPanel />}
+          {tab === "activities" && <ActivitiesPanel cloudReady={cloudReady} />}
         </div>
       </main>
     </div>

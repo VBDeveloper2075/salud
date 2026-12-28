@@ -4,6 +4,7 @@ import { Cloud, CloudUpload, Loader2, LogOut } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { bootstrapCloudForSession } from "@/lib/supabase/bootstrap";
 import {
   pullRemoteToLocalStorage,
   pushLocalStorageToRemote,
@@ -70,7 +71,11 @@ export function AuthCloudPanel() {
           password,
         });
         if (signInError) throw signInError;
-        setMessage("Sesión iniciada.");
+        const { data: userData } = await supabase.auth.getUser();
+        if (userData.user) {
+          await bootstrapCloudForSession(userData.user.id);
+        }
+        setMessage("Sesión iniciada. Datos sincronizados desde la nube.");
       } else {
         const { error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),

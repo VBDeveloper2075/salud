@@ -171,12 +171,33 @@ export async function fetchRemoteProfile(userId: string): Promise<UserProfile | 
   return profileFromRow(data as ProfileRow);
 }
 
+async function ensureProfileRow(userId: string): Promise<boolean> {
+  const supabase = createClient();
+  if (!supabase) return false;
+
+  const { data } = await supabase
+    .from("profiles")
+    .select("id")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (data) return true;
+
+  const { error } = await supabase.from("profiles").insert({ id: userId });
+  if (error) {
+    console.error("[Salud] ensureProfileRow:", error.message);
+  }
+  return !error;
+}
+
 export async function upsertRemoteProfile(
   userId: string,
   profile: UserProfile,
 ): Promise<boolean> {
   const supabase = createClient();
   if (!supabase) return false;
+
+  await ensureProfileRow(userId);
 
   const { error } = await supabase.from("profiles").upsert(
     {
@@ -186,6 +207,7 @@ export async function upsertRemoteProfile(
     { onConflict: "id" },
   );
 
+  if (error) console.error("[Salud] upsertRemoteProfile:", error.message);
   return !error;
 }
 
@@ -230,6 +252,8 @@ export async function saveRemoteDay(
   const supabase = createClient();
   if (!supabase) return false;
 
+  if (!(await ensureProfileRow(userId))) return false;
+
   const consumed = state.meals.reduce(
     (acc, meal) => {
       for (const item of meal.items) {
@@ -261,7 +285,10 @@ export async function saveRemoteDay(
     .select("id")
     .single();
 
-  if (logError || !log) return false;
+  if (logError || !log) {
+    if (logError) console.error("[Salud] saveRemoteDay daily_logs:", logError.message);
+    return false;
+  }
 
   const dailyLogId = log.id as string;
 
@@ -314,11 +341,13 @@ export async function saveRemoteActivityLog(
   const supabase = createClient();
   if (!supabase) return false;
 
+  await ensureProfileRow(userId);
+
   const { error } = await supabase
     .from("profiles")
-    .update({ activity_log: log })
-    .eq("id", userId);
+    .upsert({ id: userId, activity_log: log }, { onConflict: "id" });
 
+  if (error) console.error("[Salud] saveRemoteActivityLog:", error.message);
   return !error;
 }
 
@@ -344,11 +373,13 @@ export async function saveRemotePresets(
   const supabase = createClient();
   if (!supabase) return false;
 
+  await ensureProfileRow(userId);
+
   const { error } = await supabase
     .from("profiles")
-    .update({ saved_food_presets: presets })
-    .eq("id", userId);
+    .upsert({ id: userId, saved_food_presets: presets }, { onConflict: "id" });
 
+  if (error) console.error("[Salud] saveRemotePresets:", error.message);
   return !error;
 }
 

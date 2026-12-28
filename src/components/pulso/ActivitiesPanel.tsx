@@ -12,6 +12,10 @@ import {
   toggleTagOnDate,
 } from "@/lib/activities/storage";
 import { todayIsoDate } from "@/lib/nutrition/calculations";
+import {
+  isCloudBootstrapDone,
+  SALUD_CLOUD_SYNC_EVENT,
+} from "@/lib/supabase/bootstrap";
 import { syncActivityLogToCloud } from "@/lib/supabase/cloud-sync";
 import {
   ACTIVITY_TAGS,
@@ -26,7 +30,7 @@ function parseIso(iso: string) {
   return { year: y, monthIndex: m - 1, day: d };
 }
 
-export function ActivitiesPanel() {
+export function ActivitiesPanel({ cloudReady = true }: { cloudReady?: boolean }) {
   const today = todayIsoDate();
   const todayParts = parseIso(today);
   const [year, setYear] = useState(todayParts.year);
@@ -37,16 +41,24 @@ export function ActivitiesPanel() {
   useEffect(() => {
     setLog(loadActivityLog());
     setHydrated(true);
+
+    const reload = () => setLog(loadActivityLog());
+    window.addEventListener(SALUD_CLOUD_SYNC_EVENT, reload);
+    return () => window.removeEventListener(SALUD_CLOUD_SYNC_EVENT, reload);
   }, []);
 
   useEffect(() => {
     if (!hydrated) return;
     saveActivityLog(log);
+  }, [log, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || !cloudReady || !isCloudBootstrapDone()) return;
     const timer = window.setTimeout(() => {
       void syncActivityLogToCloud(log);
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [log, hydrated]);
+  }, [log, hydrated, cloudReady]);
 
   const selectedTags = useMemo(
     () => getTagsForDate(log, selectedIso),
